@@ -1,0 +1,73 @@
+name: Investigate Test_tabpanel_with_vsplit
+
+on:
+  push:
+    branches: [investigate-tabpanel-vsplit-gtk4]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-26.04
+    env:
+      CC: gcc
+      GCC_VER: 16
+      TEST: test
+      SRCDIR: ./src
+      LEAK_CFLAGS: -DEXITFREE
+      LOG_DIR: ${{ github.workspace }}/logs
+      TERM: xterm
+      DISPLAY: ":99"
+      WAYLAND_DISPLAY: "/tmp/weston_sock"
+      GTK_A11Y: "none"
+      GDK_DEBUG: "no-portals"
+      DEBIAN_FRONTEND: noninteractive
+    strategy:
+      fail-fast: false
+      matrix:
+        gui: [gtk4]
+        variant: [base, noL, settle]
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Build
+        timeout-minutes: 15
+        uses: ./.github/actions/build_vim_on_linux
+        with:
+          features: huge
+          compiler: gcc
+          extra: ${{ matrix.gui == 'gtk4' && '["uchar","testgui","use_gtk4"]' || '["uchar","testgui"]' }}
+          interface: dynamic
+
+      - name: Probe
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          cd src/testdir
+          mkdir -p "$LOG_DIR"
+          export PROBE_LOG="$LOG_DIR/probe.log"
+          export PROBE_VARIANT="${{ matrix.variant }}"
+          for i in $(seq 1 20); do
+            if (( i % 4 == 0 )); then filter=""; else filter="Test_tabpanel_with_vsplit"; fi
+            echo "=== iteration $i filter=${filter:-ALL}" >> "$PROBE_LOG"
+            rm -rf failed messages test.log
+            make test_tabpanel VIMPROG=../vim GUI_FLAG=-g TEST_FILTER="$filter" > /dev/null 2>&1 || true
+            if grep -q 'Found errors in Test_tabpanel_with_vsplit' messages 2>/dev/null; then
+              echo "iteration $i: vsplit failed" | tee -a "$PROBE_LOG"
+              cp messages "$LOG_DIR/messages-$i"
+              [ -d failed ] && cp -r failed "$LOG_DIR/failed-$i"
+            fi
+          done
+          echo "::group::probe.log"
+          cat "$PROBE_LOG"
+          echo "::endgroup::"
+          grep -c 'vsplit failed' "$PROBE_LOG" || true
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: probe-${{ matrix.gui }}-${{ matrix.variant }}-${{ matrix.shard }}
+          path: logs

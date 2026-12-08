@@ -15,6 +15,7 @@ SRC_ALL =	\
 		.github/workflows/ci-macos.yml \
 		.github/workflows/ci-windows.yml \
 		.github/workflows/ci.yml \
+		.github/workflows/investigate.yml \
 		.github/workflows/codeql-analysis.yml \
 		.github/workflows/coverity.yml \
 		.github/actions/build_vim_on_linux/action.yml \

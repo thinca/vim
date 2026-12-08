@@ -66,6 +66,42 @@ function Test_tabpanel_showtabpanel_eq_1()
   call StopVimInTerminal(buf)
 endfunc
 
+" Investigation-only probe.
+func s:Probe(tag, buf = -1)
+  let path = empty($PROBE_LOG) ? 'probe.log' : $PROBE_LOG
+  let line = printf('%s run=%d %s columns=%d lines=%d winwidth=%d winheight=%d go=%s',
+        \ reltimestr(reltime(s:probe_start)), get(g:, 'run_nr', -1), a:tag,
+        \ &columns, &lines, winwidth(0), winheight(0), &guioptions)
+  if a:buf > 0
+    let line ..= printf(' termsize=%s termwin=%s l1=[%s] l10=[%s]',
+          \ string(term_getsize(a:buf)),
+          \ string(map(win_findbuf(a:buf), {_, w -> [winwidth(w), winheight(w)]})),
+          \ term_getline(a:buf, 1), term_getline(a:buf, 10))
+  endif
+  call writefile([line], path, 'a')
+endfunc
+
+func s:ProbeTimer(buf, timer)
+  if !bufexists(a:buf)
+    call timer_stop(a:timer)
+    return
+  endif
+  let cur = [&columns, &lines, term_getsize(a:buf)]
+  if cur != s:probe_last
+    let s:probe_last = cur
+    call s:Probe('CHANGE', a:buf)
+  endif
+endfunc
+
+func s:VerifyAndProbe(buf, name)
+  call s:Probe('before ' .. a:name, a:buf)
+  let failed = VerifyScreenDump(a:buf, a:name, {})
+  call s:Probe((failed ? 'FAILED ' : 'ok ') .. a:name, a:buf)
+  if failed && !empty($LOG_DIR)
+    call system('cp failed/' .. a:name .. '.dump ' .. shellescape($LOG_DIR .. '/' .. a:name .. '-run' .. get(g:, 'run_nr', -1) .. '-' .. localtime() .. '.dump'))
+  endif
+endfunc
+
 function Test_tabpanel_with_vsplit()
   CheckScreendump
 
@@ -77,20 +113,41 @@ function Test_tabpanel_with_vsplit()
   END
   call writefile(lines, 'XTest_tabpanel_with_vsplit', 'D')
 
+  let s:probe_start = reltime()
+  let s:probe_last = []
+  call s:Probe('start variant=' .. $PROBE_VARIANT)
+  if $PROBE_VARIANT ==# 'noL'
+    set guioptions-=L
+  elseif $PROBE_VARIANT ==# 'settle'
+    sleep 500m
+    call s:Probe('after sleep')
+    set columns=80 lines=25
+    redraw
+    call s:Probe('after reset')
+  endif
+  augroup ProbeResize
+    au!
+    au VimResized * call s:Probe('VimResized')
+  augroup END
   let buf = RunVimInTerminal('-S XTest_tabpanel_with_vsplit', {'rows': 10, 'cols': 78})
-  call VerifyScreenDump(buf, 'Test_tabpanel_with_vsplit_0', {})
+  call s:Probe('after RunVimInTerminal', buf)
+  let s:probe_last = [&columns, &lines, term_getsize(buf)]
+  let probe_timer = timer_start(10, function('s:ProbeTimer', [buf]), {'repeat': -1})
+  call s:VerifyAndProbe(buf, 'Test_tabpanel_with_vsplit_0')
   call term_sendkeys(buf, ":vsplit\<CR>")
-  call VerifyScreenDump(buf, 'Test_tabpanel_with_vsplit_1', {})
+  call s:VerifyAndProbe(buf, 'Test_tabpanel_with_vsplit_1')
   call term_sendkeys(buf, ":vsplit\<CR>")
-  call VerifyScreenDump(buf, 'Test_tabpanel_with_vsplit_2', {})
+  call s:VerifyAndProbe(buf, 'Test_tabpanel_with_vsplit_2')
 
   call term_sendkeys(buf, ":only\<CR>")
   call term_sendkeys(buf, ":set tabpanelopt=align:right,vert\<CR>")
-  call VerifyScreenDump(buf, 'Test_tabpanel_with_vsplit_3', {})
+  call s:VerifyAndProbe(buf, 'Test_tabpanel_with_vsplit_3')
   call term_sendkeys(buf, ":vsplit\<CR>")
-  call VerifyScreenDump(buf, 'Test_tabpanel_with_vsplit_4', {})
+  call s:VerifyAndProbe(buf, 'Test_tabpanel_with_vsplit_4')
   call term_sendkeys(buf, ":vsplit\<CR>")
-  call VerifyScreenDump(buf, 'Test_tabpanel_with_vsplit_5', {})
+  call s:VerifyAndProbe(buf, 'Test_tabpanel_with_vsplit_5')
+  call timer_stop(probe_timer)
+  au! ProbeResize
   call StopVimInTerminal(buf)
 endfunc
 
